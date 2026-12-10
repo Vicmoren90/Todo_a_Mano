@@ -13,9 +13,9 @@
 # ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS y ANDROID_KEY_PASSWORD, se genera un APK
 # de release firmado siempre con tu clave (así puedes actualizar sin desinstalar).
 # Sin secretos se genera un APK de depuración (cada ejecución usa una clave distinta).
- 
+
 name: Compilar APK
- 
+
 on:
   push:
     branches: [main]
@@ -23,50 +23,72 @@ on:
       - '**.md'
     tags: ['v*']
   workflow_dispatch:
- 
+
 permissions:
   contents: write   # necesario solo para publicar la Release con etiqueta v*
- 
+
 concurrency:
   group: apk-${{ github.ref }}
   cancel-in-progress: true
- 
+
 jobs:
   apk:
     name: APK · Todo a mano
     runs-on: ubuntu-latest
     timeout-minutes: 40
- 
+
     steps:
       - name: Descargar el código
         uses: actions/checkout@v4
- 
+
       - name: Instalar Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: 22
- 
+
       - name: Instalar Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
- 
+
+      # Si en el repo solo está subido el zip (todo-a-mano.zip), lo descomprime aquí.
+      - name: Descomprimir el proyecto si viene en zip
+        run: |
+          set -e
+          if [ ! -f package.json ]; then
+            ZIP=$(ls *.zip 2>/dev/null | head -1 || true)
+            if [ -z "$ZIP" ]; then
+              echo "::error::No hay package.json ni ningún .zip en la raíz del repositorio."
+              exit 1
+            fi
+            echo "Descomprimiendo $ZIP"
+            rm -rf "$RUNNER_TEMP/zip" && mkdir -p "$RUNNER_TEMP/zip"
+            unzip -q "$ZIP" -d "$RUNNER_TEMP/zip"
+            SRC=$(dirname "$(find "$RUNNER_TEMP/zip" -name package.json -not -path '*/node_modules/*' | head -1)")
+            cp -a "$SRC"/. .
+          fi
+          ls -la
+
+      # El runner ya trae el SDK de Android; solo aceptamos licencias y ponemos platform-tools
+      # (el paquete «tools» que instalaba por defecto ya no existe y hacía fallar este paso).
       - name: Instalar Android SDK
         uses: android-actions/setup-android@v3
- 
+        with:
+          packages: 'platform-tools'
+
       - name: Caché de Gradle
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-todoamano-${{ hashFiles('package.json') }}
+          key: gradle-todoamano-${{ hashFiles('package.json', '*.zip') }}
           restore-keys: gradle-todoamano-
- 
+
       - name: Preparar proyecto Android (npm run setup)
         run: npm run setup
- 
+
       - name: Compilar APK
         working-directory: android
         env:
@@ -81,7 +103,7 @@ jobs:
           [[ "$GITHUB_REF" == refs/tags/v* ]] || VERSION="build${GITHUB_RUN_NUMBER}"
           mkdir -p "$GITHUB_WORKSPACE/salida"
           DEST="$GITHUB_WORKSPACE/salida/TodoAMano-${VERSION}.apk"
- 
+
           if [ -n "$KS_B64" ]; then
             echo "Compilando APK de release firmado con tu clave"
             ./gradlew assembleRelease --no-daemon
@@ -99,7 +121,7 @@ jobs:
           fi
           echo "APK_PATH=$DEST" >> "$GITHUB_ENV"
           ls -lh "$DEST"
- 
+
       - name: Subir el APK (Artifacts)
         uses: actions/upload-artifact@v4
         with:
@@ -107,10 +129,9 @@ jobs:
           path: ${{ env.APK_PATH }}
           if-no-files-found: error
           retention-days: 30
- 
+
       - name: Publicar en Release (solo con etiqueta v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ env.APK_PATH }}
- 
